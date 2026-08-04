@@ -412,7 +412,13 @@ def add_figure_block(doc: Document, block: str, tex_dir: Path) -> None:
 
 
 def resolve_image(tex_dir: Path, raw_path: str) -> Path | None:
-    candidate = (tex_dir / raw_path).resolve()
+    relative = Path(raw_path)
+    if relative.is_absolute():
+        return None
+    project_root = tex_dir.resolve().parent
+    candidate = (tex_dir / relative).resolve()
+    if candidate != project_root and project_root not in candidate.parents:
+        return None
     if candidate.exists():
         return candidate
     if not candidate.suffix:

@@ -77,13 +77,42 @@ def start_auto_workflow_job(project_id: str, root: Path, *, resume: bool = False
             "error": "",
             "overall_status": "",
         }
-        _JOBS[job_id] = job
-        _PROJECT_JOBS[project_id] = job_id
-        persist_jobs_locked()
-        write_job_progress(root, job, "queued")
-        future = _EXECUTOR.submit(run_job, job_id)
-        _FUTURES[job_id] = future
+        stage = "registration"
+        try:
+            _JOBS[job_id] = job
+            _PROJECT_JOBS[project_id] = job_id
+            persist_jobs_locked(raise_errors=True)
+            stage = "progress_write"
+            write_job_progress(root, job, "queued")
+            stage = "executor_submit"
+            future = _EXECUTOR.submit(run_job, job_id)
+            _FUTURES[job_id] = future
+        except Exception as exc:
+            fail_job_submission_locked(job, stage, exc)
+            raise
         return public_job(job)
+
+
+def fail_job_submission_locked(job: dict[str, Any], stage: str, exc: Exception) -> None:
+    job_id = str(job.get("id") or "")
+    project_id = str(job.get("project_id") or "")
+    job["status"] = "failed"
+    job["overall_status"] = "failed"
+    job["finished_at"] = now_iso()
+    job["error"] = f"Auto workflow enqueue failed during {stage}: {type(exc).__name__}: {exc}"
+    if job_id:
+        _JOBS[job_id] = job
+        _FUTURES.pop(job_id, None)
+    if _PROJECT_JOBS.get(project_id) == job_id:
+        _PROJECT_JOBS.pop(project_id, None)
+    try:
+        persist_jobs_locked()
+    except Exception:
+        pass
+    try:
+        write_job_progress(Path(str(job["root"])), job, "failed")
+    except Exception:
+        pass
 
 
 def get_auto_workflow_job(job_id: str) -> dict[str, Any]:
@@ -233,21 +262,22 @@ def write_job_progress(root: Path, job: dict[str, Any], status: str) -> None:
         "status": status,
         "started_at": job.get("submitted_at"),
         "updated_at": now_iso(),
-        "current_step": None
-        if status == "cancelled"
-        else {
+        "detail": public.get("error", "") if status == "failed" else "",
+        "current_step": {
             "id": "auto_workflow_queue",
             "title": title,
             "status": "running",
             "detail": detail,
             "required": False,
-        },
+        }
+        if status == "queued"
+        else None,
         "steps": [],
         "completed_steps": 0,
         "total_steps": AUTO_WORKFLOW_TOTAL_STEPS,
         "percent": 2 if status == "queued" else 0,
         "cancel_requested": status == "cancelled",
-        "can_resume": status == "cancelled",
+        "can_resume": status in {"cancelled", "failed"},
         "auto_job": public,
     }
     meta["auto_workflow_status"] = status
@@ -520,7 +550,7 @@ def load_job_ledger_locked() -> None:
     persist_jobs_locked()
 
 
-def persist_jobs_locked(limit: int = 220) -> None:
+def persist_jobs_locked(limit: int = 220, *, raise_errors: bool = False) -> None:
     rows = sorted(_JOBS.values(), key=lambda item: str(item.get("submitted_at") or ""), reverse=True)
     payload = {
         "updated_at": now_iso(),
@@ -530,7 +560,8 @@ def persist_jobs_locked(limit: int = 220) -> None:
     try:
         save_json(_LEDGER_PATH, payload)
     except Exception:
-        pass
+        if raise_errors:
+            raise
 
 
 def normalize_ledger_job(row: dict[str, Any]) -> dict[str, Any]:

@@ -7,6 +7,7 @@ from typing import Any
 
 import pandas as pd
 
+from app.services.code_solution import integrate_existing_code_results
 from app.services.paper import latex_escape
 from app.services.templates import DEFAULT_TEMPLATE_ID, get_template
 
@@ -18,10 +19,15 @@ def fill_paper_with_results(root: Path) -> dict[str, str]:
     analysis = json.loads(analysis_path.read_text(encoding="utf-8"))
     metadata = load_json_if_exists(root / "metadata.json")
     paper_options = metadata.get("paper_options", {}) if isinstance(metadata, dict) else {}
+    if (root / "results" / "computed_manifest.json").is_file():
+        return integrate_existing_code_results(root, analysis, paper_options)
+
     specialized_path = root / "results" / "specialized_manifest.json"
     baseline_path = root / "results" / "baseline_manifest.json"
     specialized = load_json_if_exists(specialized_path)
     baseline = load_json_if_exists(baseline_path)
+    if not specialized and not baseline:
+        raise FileNotFoundError("未找到 computed、specialized 或 baseline 计算结果，已保留 paper/main.tex")
 
     paper_dir = root / "paper"
     paper_dir.mkdir(parents=True, exist_ok=True)

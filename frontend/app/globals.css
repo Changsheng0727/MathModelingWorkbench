@@ -413,7 +413,12 @@ p {
 }
 
 .drop-zone input {
-  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
 }
 
 .compact-zone {
@@ -709,7 +714,8 @@ p {
 .drop-zone:focus-within,
 .text-input:focus-visible,
 .text-area:focus-visible {
-  outline: 0;
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
   box-shadow: var(--focus);
 }
 
@@ -1822,7 +1828,7 @@ p {
 }
 
 .environment-meta {
-  color: var(--subtle);
+  color: var(--muted);
   font-size: 12px;
 }
 
@@ -4707,7 +4713,7 @@ p {
 
 .progress-meta {
   margin: -2px 0 0;
-  color: var(--subtle);
+  color: var(--muted);
   font-size: 11px;
   line-height: 1.35;
 }
@@ -5532,7 +5538,7 @@ ul.problem-meta {
 }
 
 .artifact-missing-reason {
-  color: var(--subtle);
+  color: var(--muted);
   font-size: 12px;
   font-weight: 500;
 }

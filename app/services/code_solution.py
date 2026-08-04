@@ -2122,6 +2122,9 @@ def annotate_manifest_execution_profile(
 def run_computed_solver(root: Path, timeout: int = 360, workflow_strategy: dict[str, Any] | None = None) -> dict[str, Any]:
     strategy = get_workflow_strategy(workflow_strategy)
     concurrency_evidence = load_solver_static_evidence(root, strategy)
+    if not concurrency_evidence.get("valid"):
+        detail = str(concurrency_evidence.get("error") or "求解脚本未通过静态安全校验")
+        raise ValueError(f"拒绝执行未通过静态安全校验的求解脚本：{detail}")
     result = run_python_script(root, SCRIPT_RELATIVE, LOG_RELATIVE, timeout=timeout)
     manifest_path = root / MANIFEST_RELATIVE
     manifest = load_json_if_exists(manifest_path)

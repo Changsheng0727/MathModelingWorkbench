@@ -19,6 +19,7 @@ WINDOWS_LOADER_FAILURES = {
     0xC0000142: "DLL initialization failed",
     0xC000007B: "invalid executable or DLL architecture",
 }
+SENSITIVE_ENV_MARKERS = ("API_KEY", "ACCESS_TOKEN", "ID_TOKEN", "AUTH_TOKEN", "SECRET", "PASSWORD")
 
 
 def find_external_command(name: str) -> str | None:
@@ -43,6 +44,16 @@ def popen_external_command(command: list[str], **kwargs: Any) -> subprocess.Pope
 
 def sanitized_subprocess_env() -> dict[str, str]:
     env = os.environ.copy()
+    for name in list(env):
+        if any(marker in name.upper() for marker in SENSITIVE_ENV_MARKERS):
+            env.pop(name, None)
+
+    env.pop("GH_TOKEN", None)
+    env.pop("GITHUB_TOKEN", None)
+    env.pop("OPENAI_API_KEY", None)
+    env.pop("ANTHROPIC_API_KEY", None)
+    env.pop("PYTHONHOME", None)
+    env.pop("PYTHONPATH", None)
     if os.name != "nt":
         return env
 
@@ -62,9 +73,6 @@ def sanitized_subprocess_env() -> dict[str, str]:
         parts.append(part)
     env["PATH"] = os.pathsep.join(parts)
 
-    # External tools should not inherit Python import settings from the bundled app.
-    env.pop("PYTHONHOME", None)
-    env.pop("PYTHONPATH", None)
     return env
 
 

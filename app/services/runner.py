@@ -20,7 +20,7 @@ def compile_latex(root: Path) -> dict[str, Any]:
     success = True
     for index in range(2):
         result = run_external_command(
-            [xelatex, "-interaction=nonstopmode", "-halt-on-error", "main.tex"],
+            [xelatex, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "main.tex"],
             cwd=tex_dir,
             capture_output=True,
             text=True,

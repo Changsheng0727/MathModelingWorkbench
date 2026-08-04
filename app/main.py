@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import platform
+import shutil
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -48,7 +49,7 @@ from app.services.delivery_readiness import DELIVERY_READINESS_JSON_RELATIVE, wr
 from app.services.diagnostic_refresh import refresh_diagnostic_assets
 from app.services.executor import detect_environments, start_dependency_install
 from app.services.experience_center import build_experience_center
-from app.services.extractors import save_upload, unpack_upload, validate_upload_name
+from app.services.extractors import UploadLimitError, save_upload, unpack_upload, validate_upload_name
 from app.services.extractors import safe_folder_target
 from app.services.growth_metrics import build_growth_metrics, is_deliverable
 from app.services.llm_assistant import (
@@ -108,6 +109,7 @@ next_static_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
 app.mount("/_next", StaticFiles(directory=next_static_dir), name="next_static")
 
+MAX_UPLOAD_FILE_BYTES = 500 * 1024 * 1024
 MAX_FOLDER_UPLOAD_FILES = 1200
 MAX_FOLDER_UPLOAD_BYTES = 500 * 1024 * 1024
 ACTIVE_PROJECT_STATUSES = {"queued", "running", "between_steps", "cancel_requested"}
@@ -123,6 +125,19 @@ def redact_public_payload(value):
     if isinstance(value, dict):
         return {key: redact_public_payload(item) for key, item in value.items()}
     return value
+
+
+def known_upload_size(upload: UploadFile) -> int | None:
+    size = getattr(upload, "size", None)
+    return size if isinstance(size, int) and size >= 0 else None
+
+
+def clean_partial_upload(root: Path, upload_path: Path | None = None) -> None:
+    if upload_path:
+        upload_path.unlink(missing_ok=True)
+    raw_dir = root / "raw"
+    shutil.rmtree(raw_dir, ignore_errors=True)
+    raw_dir.mkdir(parents=True, exist_ok=True)
 
 
 def no_store(response: Response) -> None:
@@ -1468,6 +1483,12 @@ async def create(file: UploadFile = File(...), progress_id: str | None = Form(No
         validate_upload_name(file.filename)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    known_size = known_upload_size(file)
+    if known_size is not None and known_size > MAX_UPLOAD_FILE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"单个上传文件过大，请控制在 {format_bytes(MAX_UPLOAD_FILE_BYTES)} 以内。",
+        )
 
     meta = create_project(file.filename)
     root = Path(meta["root"])
@@ -1479,6 +1500,8 @@ async def create(file: UploadFile = File(...), progress_id: str | None = Form(No
         with upload_path.open("wb") as fh:
             while chunk := await file.read(1024 * 1024):
                 uploaded_bytes += len(chunk)
+                if uploaded_bytes > MAX_UPLOAD_FILE_BYTES:
+                    raise UploadLimitError(f"单个上传文件过大，请控制在 {format_bytes(MAX_UPLOAD_FILE_BYTES)} 以内。")
                 fh.write(chunk)
                 progress.update(f"已接收 {format_bytes(uploaded_bytes)}：{file.filename}")
         progress.finish_step("success", f"上传文件已保存：{upload_path.name}，{format_bytes(uploaded_bytes)}")
@@ -1487,6 +1510,13 @@ async def create(file: UploadFile = File(...), progress_id: str | None = Form(No
         raw_count = count_files(root / "raw")
         progress.finish_step("success", f"原始材料已整理完成，共 {raw_count} 个文件。")
         await asyncio.to_thread(analyze_project_materials, root, meta, progress)
+    except UploadLimitError as exc:
+        clean_partial_upload(root, upload_path)
+        meta["status"] = "failed"
+        meta["error"] = str(exc)
+        save_json(root / "metadata.json", meta)
+        progress.fail(meta["error"])
+        raise HTTPException(status_code=413, detail=meta["error"]) from exc
     except Exception as exc:
         meta["status"] = "failed"
         meta["error"] = f"{type(exc).__name__}: {exc}"
@@ -1509,6 +1539,17 @@ async def create_from_folder(
         raise HTTPException(status_code=400, detail="请选择一个包含赛题材料的文件夹。")
     if len(files) > MAX_FOLDER_UPLOAD_FILES:
         raise HTTPException(status_code=400, detail=f"文件夹中文件过多，请控制在 {MAX_FOLDER_UPLOAD_FILES} 个以内。")
+    known_sizes = [size for upload in files if (size := known_upload_size(upload)) is not None]
+    if any(size > MAX_UPLOAD_FILE_BYTES for size in known_sizes):
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件夹中的单个文件过大，请控制在 {format_bytes(MAX_UPLOAD_FILE_BYTES)} 以内。",
+        )
+    if len(known_sizes) == len(files) and sum(known_sizes) > MAX_FOLDER_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件夹总大小过大，请控制在 {format_bytes(MAX_FOLDER_UPLOAD_BYTES)} 以内。",
+        )
 
     meta = create_project(folder_name or "赛题文件夹")
     root = Path(meta["root"])
@@ -1529,8 +1570,14 @@ async def create_from_folder(
                 while chunk := await upload.read(1024 * 1024):
                     file_bytes += len(chunk)
                     total_bytes += len(chunk)
+                    if file_bytes > MAX_UPLOAD_FILE_BYTES:
+                        raise UploadLimitError(
+                            f"文件夹中的单个文件过大，请控制在 {format_bytes(MAX_UPLOAD_FILE_BYTES)} 以内。"
+                        )
                     if total_bytes > MAX_FOLDER_UPLOAD_BYTES:
-                        raise ValueError("文件夹总大小过大，请控制在 500 MB 以内。")
+                        raise UploadLimitError(
+                            f"文件夹总大小过大，请控制在 {format_bytes(MAX_FOLDER_UPLOAD_BYTES)} 以内。"
+                        )
                     fh.write(chunk)
                     progress.update(
                         f"正在接收 {file_index}/{len(files)}：{target.relative_to(raw_dir).as_posix()}，累计 {format_bytes(total_bytes)}"
@@ -1551,6 +1598,13 @@ async def create_from_folder(
         }
         progress.finish_step("success", f"文件夹上传完成：{len(upload_manifest)} 个文件，{format_bytes(total_bytes)}。")
         await asyncio.to_thread(analyze_project_materials, root, meta, progress)
+    except UploadLimitError as exc:
+        clean_partial_upload(root)
+        meta["status"] = "failed"
+        meta["error"] = str(exc)
+        save_json(root / "metadata.json", meta)
+        progress.fail(meta["error"])
+        raise HTTPException(status_code=413, detail=meta["error"]) from exc
     except Exception as exc:
         meta["status"] = "failed"
         meta["error"] = f"{type(exc).__name__}: {exc}"

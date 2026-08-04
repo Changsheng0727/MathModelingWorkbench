@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -51,6 +52,26 @@ def test_start_dependency_install_reuses_active_existing_status() -> None:
     assert result["status"] == "installing"
 
 
+def test_dependency_status_accepts_windows_powershell_bom() -> None:
+    with TemporaryDirectory() as temp_dir:
+        data_root = Path(temp_dir)
+        status_path = data_root / "client" / "dependency_status.json"
+        status_path.parent.mkdir(parents=True)
+        status_path.write_text('{"status":"ready"}', encoding="utf-8-sig")
+        with patch.object(executor, "DATA_ROOT", data_root):
+            status = executor.load_dependency_install_status()
+
+    assert status["status"] == "ready"
+
+
+def test_dependency_installer_uses_exclusive_open_lock() -> None:
+    script = Path(executor.__file__).resolve().parents[1] / "resources" / "install_dependencies.ps1"
+    text = script.read_text(encoding="utf-8")
+
+    assert "Test-Path $lockPath" not in text
+    assert "FileMode]::OpenOrCreate" in text
+
+
 def time_payload(timestamp: float | None = None) -> str:
     import time
 
@@ -62,4 +83,6 @@ if __name__ == "__main__":
     test_dependency_summary_exposes_refresh_action_when_manual_install_is_required()
     test_active_dependency_install_status_uses_generated_time_window()
     test_start_dependency_install_reuses_active_existing_status()
+    test_dependency_status_accepts_windows_powershell_bom()
+    test_dependency_installer_uses_exclusive_open_lock()
     print("executor_dependency_tests_ok")

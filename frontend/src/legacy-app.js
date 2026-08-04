@@ -24,6 +24,7 @@ const state = {
   actionSuccessCatalog: {},
   actionButtonCatalog: {},
   overviewGeneratedAt: "",
+  overviewLoaded: false,
   projectSummary: {},
   projectSummaryFocus: {},
   batchPreflight: null,
@@ -357,7 +358,7 @@ async function checkHealth() {
     const failed = results
       .map((result, index) => (result.status === "rejected" ? `${startupTasks[index][0]}：${result.reason?.message || "加载失败"}` : ""))
       .filter(Boolean);
-    if (!state.projects.length) {
+    if (!state.overviewLoaded) {
       try {
         await loadProductOverview();
       } catch (error) {
@@ -811,6 +812,7 @@ function applyAutoJobsPayload(payload = {}) {
 }
 
 function applyProductOverviewPayload(payload = {}) {
+  state.overviewLoaded = true;
   const hasProjectList = Array.isArray(payload.projects);
   if (hasProjectList) {
     state.projects = payload.projects;
@@ -4238,24 +4240,47 @@ function progressPollDelay(element, fallback) {
 function startSequentialProgressPolling(refresh, { element = null, interval = 700, isDone = () => false } = {}) {
   let stopped = false;
   let timer = null;
+  let failures = 0;
+  const schedule = (delay) => {
+    if (stopped) return;
+    if (timer) window.clearTimeout(timer);
+    timer = window.setTimeout(tick, delay);
+  };
   const tick = async () => {
     if (stopped) {
+      return;
+    }
+    if (document.hidden) {
+      schedule(Math.max(1500, interval));
       return;
     }
     let result = false;
     try {
       result = await refresh();
+      failures = 0;
     } catch {
       result = false;
+      failures += 1;
     }
-    if (stopped || isDone(result)) {
+    if (stopped) {
       return;
     }
-    timer = window.setTimeout(tick, progressPollDelay(element, interval));
+    if (isDone(result)) {
+      stopped = true;
+      document.removeEventListener("visibilitychange", resumeWhenVisible);
+      return;
+    }
+    const baseDelay = progressPollDelay(element, interval);
+    schedule(failures ? Math.min(5000, baseDelay * (2 ** Math.min(failures, 3))) : baseDelay);
   };
-  timer = window.setTimeout(tick, 0);
+  const resumeWhenVisible = () => {
+    if (!document.hidden) schedule(0);
+  };
+  document.addEventListener("visibilitychange", resumeWhenVisible);
+  schedule(0);
   return () => {
     stopped = true;
+    document.removeEventListener("visibilitychange", resumeWhenVisible);
     if (timer) {
       window.clearTimeout(timer);
     }
@@ -4828,9 +4853,11 @@ els.autoJobCenter?.addEventListener("submit", async (event) => {
 });
 
 if (els.projectSearch) {
+  let searchTimer = null;
   els.projectSearch.addEventListener("input", () => {
     state.projectQuery = els.projectSearch.value;
-    renderProjectList();
+    if (searchTimer) window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(renderProjectList, 120);
   });
 }
 

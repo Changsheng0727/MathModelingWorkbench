@@ -6,6 +6,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
+from uuid import uuid4
 
 from app.services.analyzer import apply_problem_selection
 from app.services.attachment_profile import build_attachment_profile
@@ -84,7 +85,11 @@ def _run_auto_workflow(root: Path, meta: dict[str, Any], resume: bool = False) -
         save_json(analysis_path, analysis)
     clear_legacy_modeling_artifacts(meta)
     previous_auto_workflow_error = meta.get("auto_workflow_error")
+    previous_progress = meta.get("auto_workflow_progress") if isinstance(meta.get("auto_workflow_progress"), dict) else {}
+    previous_run_id = str(meta.get("auto_workflow_run_id") or previous_progress.get("run_id") or "").strip()
+    run_id = previous_run_id if resume and previous_run_id else uuid4().hex
     report: dict[str, Any] = {
+        "run_id": run_id,
         "started_at": datetime.now().isoformat(timespec="seconds"),
         "project_id": meta.get("id"),
         "project_name": meta.get("name"),
@@ -98,12 +103,16 @@ def _run_auto_workflow(root: Path, meta: dict[str, Any], resume: bool = False) -
     if previous_auto_workflow_error:
         report["previous_auto_workflow_error"] = previous_auto_workflow_error
     if resume:
-        previous_steps = load_resumable_steps(root)
+        previous_steps = load_resumable_steps(root, run_id)
         if previous_steps:
             report["steps"] = previous_steps
             report["resumed_completed_steps"] = len(previous_steps)
         completed_ids = {str(step.get("id")) for step in report["steps"] if isinstance(step, dict)}
-        reusable_planning = reusable_llm_planning_artifacts(root, meta)
+        reusable_planning = (
+            reusable_llm_planning_artifacts(root, meta)
+            if meta.get("llm_planning_run_id") == run_id
+            else {}
+        )
         if reusable_planning and "llm_planning" not in completed_ids:
             now = datetime.now().isoformat(timespec="seconds")
             report["steps"].append(
@@ -125,6 +134,7 @@ def _run_auto_workflow(root: Path, meta: dict[str, Any], resume: bool = False) -
             meta["paper_fill_status"] = "waiting_for_computed_results"
 
     meta["auto_workflow_status"] = "running"
+    meta["auto_workflow_run_id"] = run_id
     meta["auto_workflow_mode"] = "llm_code_results"
     meta["workflow_strategy"] = workflow_strategy["id"]
     meta["workflow_strategy_label"] = workflow_strategy["label"]
@@ -168,6 +178,7 @@ def _run_auto_workflow(root: Path, meta: dict[str, Any], resume: bool = False) -
             meta["final_problem"] = final_problem
         update_artifacts(meta, artifacts)
         meta["llm_solution_status"] = "planning_success"
+        meta["llm_planning_run_id"] = run_id
         meta["paper_fill_status"] = "waiting_for_computed_results"
         return {"success": True, "detail": "大模型已完成选题确认、子问题拆解和代码求解规划；尚未撰写论文。", "artifacts": artifacts}
 
@@ -320,7 +331,8 @@ def _run_auto_workflow(root: Path, meta: dict[str, Any], resume: bool = False) -
     completed_for_resume = {
         str(step.get("id"))
         for step in report.get("steps", [])
-        if step.get("status") in {"success", "warning"}
+        if step.get("status") == "success"
+        or (step.get("status") == "warning" and not step.get("required"))
     }
     for step_id, title, fn, required in steps:
         if resume and step_id in completed_for_resume:
@@ -363,7 +375,7 @@ def run_step(
         result = fn()
         success = bool(result.get("success", True))
         item.update(result)
-        item["status"] = "success" if success else "warning"
+        item["status"] = "success" if success else "failed" if required else "warning"
     except AutoWorkflowCancelled:
         raise
     except Exception as exc:
@@ -404,6 +416,7 @@ def write_progress(
     total = AUTO_WORKFLOW_TOTAL_STEPS
     completed = len(report.get("steps", []))
     progress = {
+        "run_id": report.get("run_id"),
         "status": "running" if current_step else "between_steps",
         "started_at": report.get("started_at"),
         "updated_at": datetime.now().isoformat(timespec="seconds"),
@@ -637,10 +650,12 @@ def read_text_tail(path: Path, max_chars: int) -> str:
     return path.read_text(encoding="utf-8", errors="replace")[-max_chars:]
 
 
-def load_resumable_steps(root: Path) -> list[dict[str, Any]]:
+def load_resumable_steps(root: Path, run_id: str) -> list[dict[str, Any]]:
+    if not run_id:
+        return []
     candidates = [
-        root / "artifacts" / "auto_workflow_report.json",
         root / "artifacts" / "auto_workflow_progress.json",
+        root / "artifacts" / "auto_workflow_report.json",
     ]
     for path in candidates:
         if not path.exists():
@@ -649,14 +664,19 @@ def load_resumable_steps(root: Path) -> list[dict[str, Any]]:
             payload = load_json(path)
         except Exception:
             continue
-        steps = payload.get("steps") if isinstance(payload, dict) else []
+        if not isinstance(payload, dict) or str(payload.get("run_id") or "").strip() != run_id:
+            continue
+        steps = payload.get("steps")
         if not isinstance(steps, list):
             continue
         reusable = []
         for step in steps:
             if not isinstance(step, dict):
                 continue
-            if step.get("status") in {"success", "warning"} and step.get("id") != "cancelled":
+            reusable_status = step.get("status") == "success" or (
+                step.get("status") == "warning" and not step.get("required")
+            )
+            if reusable_status and step.get("id") != "cancelled":
                 reusable.append(step)
             else:
                 break
@@ -754,6 +774,7 @@ def finalize_report(root: Path, meta: dict[str, Any], report: dict[str, Any]) ->
     make_support_zip(root)
     meta["auto_workflow_status"] = report["overall_status"]
     meta["auto_workflow_progress"] = {
+        "run_id": report.get("run_id"),
         "status": report["overall_status"],
         "started_at": report.get("started_at"),
         "updated_at": datetime.now().isoformat(timespec="seconds"),

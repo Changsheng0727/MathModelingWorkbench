@@ -1,10 +1,11 @@
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.services.store import build_artifact_status, primary_output_path, summarize_artifact_status
+from app.services.store import build_artifact_status, load_json, primary_output_path, save_json, summarize_artifact_status
 
 
 def test_support_zip_is_not_counted_as_generated_output() -> None:
@@ -33,7 +34,24 @@ def test_primary_output_uses_existing_generated_file() -> None:
     assert primary_output_path(statuses) == "paper/main.pdf"
 
 
+def test_save_json_preserves_previous_file_when_replace_fails() -> None:
+    with TemporaryDirectory() as temp_dir:
+        path = Path(temp_dir) / "metadata.json"
+        save_json(path, {"version": 1})
+        with patch("app.services.store.os.replace", side_effect=OSError("replace failed")):
+            try:
+                save_json(path, {"version": 2})
+            except OSError:
+                pass
+            else:
+                raise AssertionError("save_json should surface replace failures")
+
+        assert load_json(path) == {"version": 1}
+        assert not list(path.parent.glob(".metadata.json.*.tmp"))
+
+
 if __name__ == "__main__":
     test_support_zip_is_not_counted_as_generated_output()
     test_primary_output_uses_existing_generated_file()
+    test_save_json_preserves_previous_file_when_replace_fails()
     print("store_artifacts_tests_ok")

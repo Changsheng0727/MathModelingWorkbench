@@ -26,13 +26,9 @@ function Save-Status([hashtable]$Status) {
 
 $lockStream = $null
 try {
-    if ((Test-Path $lockPath) -and -not $Force) {
-        Write-DepLog "Another dependency installer appears to be running; exiting."
-        return
-    }
-    $lockStream = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    $lockStream = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
 } catch {
-    Write-DepLog "Could not create lock file: $($_.Exception.Message)"
+    Write-DepLog "Another dependency installer appears to be running: $($_.Exception.Message)"
     return
 }
 

@@ -15,9 +15,9 @@
 ## 用户安装方式
 
 1. 双击 `MathModelingWorkbench-Setup.exe`。
-2. 安装程序会把客户端解压到 `%LOCALAPPDATA%/MathModelingWorkbench`。
-3. 安装完成后会创建桌面快捷方式和开始菜单快捷方式。
-4. 双击快捷方式即可启动软件。
+2. 升级前先关闭正在运行的客户端；安装程序检测到应用仍在运行时会停止升级，避免文件被占用。
+3. 安装程序会先把新版本解压到临时 staging 目录并验证主程序，再替换 `%LOCALAPPDATA%/MathModelingWorkbench`。
+4. 安装完成后会创建桌面快捷方式和开始菜单快捷方式，双击快捷方式即可启动软件。
 
 客户端启动时会自动完成两件事：先在本机启动内置后端服务，再打开桌面窗口访问本地界面。用户不需要手动运行 Python、FastAPI 或命令行脚本。
 
@@ -47,7 +47,7 @@ $env:MODELING_WORKBENCH_SKIP_DEP_INSTALL = "1"
 %LOCALAPPDATA%/MathModelingWorkbench/data
 ```
 
-升级安装时会保留已有 `data` 目录，因此用户原来的项目和 API 设置不会被覆盖。卸载脚本会删除安装目录，如果需要长期保留历史项目，应先备份该目录。
+升级安装时会保留已有 `data` 目录，因此用户原来的项目和 API 设置不会被覆盖。新版本安装或验证失败时，安装程序会自动恢复旧版本；若自动恢复也被系统文件占用等问题阻止，旧版本与 `data` 会保留在 `%LOCALAPPDATA%/MathModelingWorkbench.rollback`。卸载脚本会删除安装目录，如果需要长期保留历史项目，应先备份该目录。
 
 ## 重新构建安装包
 
@@ -57,7 +57,7 @@ $env:MODELING_WORKBENCH_SKIP_DEP_INSTALL = "1"
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build-windows-installer.ps1
 ```
 
-脚本会自动安装桌面端构建依赖，使用 PyInstaller 打包客户端，并生成安装包和便携版压缩包。
+脚本会自动安装桌面端构建依赖，使用 PyInstaller 打包客户端，并生成安装包和便携版压缩包。`pip`、`npm`、PyInstaller、IExpress 或 7-Zip 等原生命令返回非零退出码时，构建会立即停止。
 
 从 Next.js 前端版本开始，构建安装包的机器还需要安装 Node.js/npm。打包脚本会自动进入 `frontend/` 安装前端依赖、构建静态页面，并把产物同步到 `app/static/`；最终安装后的用户电脑不需要 Node.js。
 

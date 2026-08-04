@@ -1,5 +1,13 @@
 $ErrorActionPreference = "Stop"
 
+function Assert-NativeSuccess {
+  param([Parameter(Mandatory = $true)][string]$CommandName)
+
+  if ($LASTEXITCODE -ne 0) {
+    throw "$CommandName failed with exit code $LASTEXITCODE"
+  }
+}
+
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
@@ -17,6 +25,11 @@ $frontendDir = Join-Path $root "frontend"
 
 Write-Host "==> Installing desktop build dependencies"
 python -m pip install -r (Join-Path $root "requirements-desktop.txt")
+Assert-NativeSuccess "pip dependency installation"
+python -m pip check
+if ($LASTEXITCODE -ne 0) {
+  Write-Warning "The shared Python environment contains dependency conflicts. Packaging will continue with the explicitly installed desktop requirements."
+}
 
 if (Test-Path (Join-Path $frontendDir "package.json")) {
   Write-Host "==> Building Next.js frontend"
@@ -35,13 +48,9 @@ if (Test-Path (Join-Path $frontendDir "package.json")) {
     } else {
       & $npmPath install
     }
-    if ($LASTEXITCODE -ne 0) {
-      throw "npm dependency installation failed with exit code $LASTEXITCODE"
-    }
+    Assert-NativeSuccess "npm dependency installation"
     & $npmPath run build
-    if ($LASTEXITCODE -ne 0) {
-      throw "Next.js frontend build failed with exit code $LASTEXITCODE"
-    }
+    Assert-NativeSuccess "Next.js frontend build"
   } finally {
     Pop-Location
   }
@@ -92,9 +101,7 @@ python -m PyInstaller `
   --add-data "app;app" `
   ".\client\desktop_client.py"
 
-if ($LASTEXITCODE -ne 0) {
-  throw "PyInstaller build failed with exit code $LASTEXITCODE"
-}
+Assert-NativeSuccess "PyInstaller build"
 
 New-Item -ItemType Directory -Force (Join-Path $distAppDir "data\projects") | Out-Null
 New-Item -ItemType Directory -Force (Join-Path $distAppDir "data\settings\templates") | Out-Null
@@ -124,34 +131,61 @@ $ErrorActionPreference = "Stop"
 $appName = "MathModelingWorkbench"
 $displayName = "数模方舟 ModelArk"
 $installDir = Join-Path $env:LOCALAPPDATA $appName
-$dataBackup = Join-Path $env:TEMP "$appName-data-backup"
+$stagingDir = Join-Path $env:LOCALAPPDATA "$appName.installing"
+$rollbackDir = Join-Path $env:LOCALAPPDATA "$appName.rollback"
 $zipPath = Join-Path $PSScriptRoot "$appName-Windows-x64.zip"
+
+function Assert-InstallPayload {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $candidateExe = Join-Path $Path "$appName.exe"
+    if (-not (Test-Path -LiteralPath $candidateExe -PathType Leaf)) {
+        throw "Application executable was not found: $candidateExe"
+    }
+    if ((Get-Item -LiteralPath $candidateExe).Length -le 0) {
+        throw "Application executable is empty: $candidateExe"
+    }
+}
 
 if (-not (Test-Path $zipPath)) {
     throw "Installer payload is missing: $zipPath"
 }
 
-Remove-Item -Recurse -Force $dataBackup -ErrorAction SilentlyContinue
-if (Test-Path (Join-Path $installDir "data")) {
-    Move-Item -Path (Join-Path $installDir "data") -Destination $dataBackup -Force
-}
-if (Test-Path $installDir) {
-    Remove-Item -Recurse -Force $installDir
-}
-New-Item -ItemType Directory -Force $installDir | Out-Null
-Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
-if (Test-Path $dataBackup) {
-    Remove-Item -Recurse -Force (Join-Path $installDir "data") -ErrorAction SilentlyContinue
-    Move-Item -Path $dataBackup -Destination (Join-Path $installDir "data") -Force
+$runningApp = @(Get-Process -Name $appName -ErrorAction SilentlyContinue)
+if ($runningApp.Count -gt 0) {
+    throw "$displayName is running. Close the application before installing or upgrading."
 }
 
-$exePath = Join-Path $installDir "$appName.exe"
-if (-not (Test-Path $exePath)) {
-    throw "Application executable was not found: $exePath"
+if ((Test-Path -LiteralPath $rollbackDir) -and -not (Test-Path -LiteralPath $installDir)) {
+    Move-Item -LiteralPath $rollbackDir -Destination $installDir
 }
+if (Test-Path -LiteralPath $rollbackDir) {
+    Remove-Item -LiteralPath $rollbackDir -Recurse -Force
+}
+Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
 
-$uninstallPath = Join-Path $installDir "uninstall.ps1"
-@"
+$hadExistingInstall = Test-Path -LiteralPath $installDir
+try {
+    New-Item -ItemType Directory -Force $stagingDir | Out-Null
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $stagingDir -Force
+    Assert-InstallPayload $stagingDir
+
+    if ($hadExistingInstall) {
+        Move-Item -LiteralPath $installDir -Destination $rollbackDir
+        $oldData = Join-Path $rollbackDir "data"
+        if (Test-Path -LiteralPath $oldData -PathType Container) {
+            $stagedData = Join-Path $stagingDir "data"
+            Remove-Item -LiteralPath $stagedData -Recurse -Force -ErrorAction SilentlyContinue
+            Copy-Item -LiteralPath $oldData -Destination $stagedData -Recurse -Force
+        }
+    }
+
+    Move-Item -LiteralPath $stagingDir -Destination $installDir
+    Assert-InstallPayload $installDir
+
+    $exePath = Join-Path $installDir "$appName.exe"
+    $uninstallPath = Join-Path $installDir "uninstall.ps1"
+    @"
 `$ErrorActionPreference = "Stop"
 `$appName = "$appName"
 `$displayName = "$displayName"
@@ -163,32 +197,66 @@ Remove-Item -Recurse -Force `$startMenuDir -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force `$installDir -ErrorAction SilentlyContinue
 "@ | Set-Content -Path $uninstallPath -Encoding UTF8
 
-$wsh = New-Object -ComObject WScript.Shell
-$desktopShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "$displayName.lnk"
-$shortcut = $wsh.CreateShortcut($desktopShortcut)
-$shortcut.TargetPath = $exePath
-$shortcut.WorkingDirectory = $installDir
-$shortcut.Description = $displayName
-$shortcut.Save()
+    $wsh = New-Object -ComObject WScript.Shell
+    $desktopShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "$displayName.lnk"
+    $shortcut = $wsh.CreateShortcut($desktopShortcut)
+    $shortcut.TargetPath = $exePath
+    $shortcut.WorkingDirectory = $installDir
+    $shortcut.Description = $displayName
+    $shortcut.Save()
 
-$startMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\$displayName"
-New-Item -ItemType Directory -Force $startMenuDir | Out-Null
-$startShortcut = Join-Path $startMenuDir "$displayName.lnk"
-$shortcut = $wsh.CreateShortcut($startShortcut)
-$shortcut.TargetPath = $exePath
-$shortcut.WorkingDirectory = $installDir
-$shortcut.Description = $displayName
-$shortcut.Save()
+    $startMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\$displayName"
+    New-Item -ItemType Directory -Force $startMenuDir | Out-Null
+    $startShortcut = Join-Path $startMenuDir "$displayName.lnk"
+    $shortcut = $wsh.CreateShortcut($startShortcut)
+    $shortcut.TargetPath = $exePath
+    $shortcut.WorkingDirectory = $installDir
+    $shortcut.Description = $displayName
+    $shortcut.Save()
 
-$uninstallShortcut = Join-Path $startMenuDir "Uninstall $displayName.lnk"
-$shortcut = $wsh.CreateShortcut($uninstallShortcut)
-$shortcut.TargetPath = "powershell.exe"
-$shortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$uninstallPath`""
-$shortcut.WorkingDirectory = $installDir
-$shortcut.Description = "Uninstall $displayName"
-$shortcut.Save()
+    $uninstallShortcut = Join-Path $startMenuDir "Uninstall $displayName.lnk"
+    $shortcut = $wsh.CreateShortcut($uninstallShortcut)
+    $shortcut.TargetPath = "powershell.exe"
+    $shortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$uninstallPath`""
+    $shortcut.WorkingDirectory = $installDir
+    $shortcut.Description = "Uninstall $displayName"
+    $shortcut.Save()
+} catch {
+    $installError = $_
+    Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
 
-Start-Process -FilePath $exePath -WorkingDirectory $installDir
+    if (Test-Path -LiteralPath $rollbackDir) {
+        try {
+            Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $installDir) {
+                throw "The incomplete installation could not be removed."
+            }
+            Move-Item -LiteralPath $rollbackDir -Destination $installDir
+        } catch {
+            throw "Installation failed: $($installError.Exception.Message) The previous version and data remain at '$rollbackDir', but automatic rollback failed: $($_.Exception.Message)"
+        }
+    } elseif (-not $hadExistingInstall) {
+        Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath("Desktop")) "$displayName.lnk") -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\$displayName") -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    throw
+}
+
+if (Test-Path -LiteralPath $rollbackDir) {
+    try {
+        Remove-Item -LiteralPath $rollbackDir -Recurse -Force
+    } catch {
+        Write-Warning "Upgrade completed, but the previous-version backup could not be removed: $rollbackDir"
+    }
+}
+
+try {
+    Start-Process -FilePath (Join-Path $installDir "$appName.exe") -WorkingDirectory $installDir
+} catch {
+    Write-Warning "Installation completed, but the application could not be started automatically: $($_.Exception.Message)"
+}
 '@
 
 $installScript | Set-Content -Path (Join-Path $installerWorkDir "install.ps1") -Encoding UTF8
@@ -230,6 +298,9 @@ $sed | Set-Content -Path $sedPath -Encoding ASCII
 
 Write-Host "==> Creating Windows setup exe with IExpress"
 & "$env:WINDIR\System32\iexpress.exe" /N /Q $sedPath
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning "IExpress failed with exit code $LASTEXITCODE. Trying the configured fallback."
+}
 
 if (-not (Test-Path $setupPath)) {
     Write-Warning "IExpress did not generate a setup exe. Trying 7-Zip SFX fallback."
@@ -258,9 +329,7 @@ if (-not (Test-Path $setupPath)) {
     Push-Location $installerWorkDir
     try {
         & $sevenZip.Source a -t7z $payloadArchive ".\*" -mx=7 | Out-Host
-        if ($LASTEXITCODE -ne 0) {
-            throw "7z archive creation failed with exit code $LASTEXITCODE"
-        }
+        Assert-NativeSuccess "7z archive creation"
     } finally {
         Pop-Location
     }

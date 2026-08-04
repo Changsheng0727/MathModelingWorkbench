@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config import DATA_ROOT
-from app.services.process_utils import describe_returncode, find_external_command, run_external_command
+from app.services.process_utils import describe_returncode, find_external_command, run_external_command, sanitized_subprocess_env
 
 
 ENV_CACHE_SECONDS = 25
@@ -264,7 +264,7 @@ def load_dependency_install_status() -> dict[str, Any]:
     try:
         import json
 
-        payload = json.loads(status_path.read_text(encoding="utf-8"))
+        payload = json.loads(status_path.read_text(encoding="utf-8-sig"))
         return payload if isinstance(payload, dict) else {}
     except Exception as exc:
         return {"status": "unreadable", "error": f"{type(exc).__name__}: {exc}"}
@@ -284,6 +284,7 @@ def run_python_script(root: Path, script_relative: str, log_relative: str, timeo
         result = subprocess.run(
             python_script_command(script_path),
             cwd=root,
+            env=sanitized_subprocess_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
