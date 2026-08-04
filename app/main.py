@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import platform
 import subprocess
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
@@ -2391,6 +2391,8 @@ def build_auto_batch_preflight_result(requested_count: int, ready: list[dict], s
     skipped_count = len(skipped)
     mode_counts = count_auto_batch_modes(ready)
     actionable_skipped_count = sum(1 for item in skipped if item.get("project_id") and item.get("guide_action"))
+    checked_at = datetime.now()
+    expires_at = checked_at + timedelta(seconds=AUTO_BATCH_PREFLIGHT_MAX_AGE_SECONDS)
     if ready_count and skipped_count:
         status = "warning"
         summary = f"预检完成：{ready_count} 个可入队，{skipped_count} 个需先处理。"
@@ -2406,7 +2408,8 @@ def build_auto_batch_preflight_result(requested_count: int, ready: list[dict], s
         "skipped_count": skipped_count,
         "actionable_skipped_count": actionable_skipped_count,
         "can_submit": ready_count > 0,
-        "checked_at": datetime.now().isoformat(timespec="seconds"),
+        "checked_at": checked_at.isoformat(timespec="seconds"),
+        "expires_at": expires_at.isoformat(timespec="seconds"),
         "max_age_seconds": AUTO_BATCH_PREFLIGHT_MAX_AGE_SECONDS,
         **mode_counts,
         "status": status,

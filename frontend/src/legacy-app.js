@@ -27,6 +27,7 @@ const state = {
   projectSummary: {},
   projectSummaryFocus: {},
   batchPreflight: null,
+  batchPreflightExpiryTimer: null,
   uploadProgressStop: null,
   uploadProgressTotalSteps: 8,
   projectRestoreTried: false,
@@ -1501,15 +1502,21 @@ function batchPreflightMaxAgeSeconds(preflight = {}) {
   return Number.isFinite(maxAge) && maxAge > 0 ? maxAge : DEFAULT_BATCH_PREFLIGHT_MAX_AGE_SECONDS;
 }
 
+function batchPreflightExpiryTimeMs(preflight = {}) {
+  const explicitExpiry = Date.parse(preflight.expires_at || "");
+  if (Number.isFinite(explicitExpiry)) {
+    return explicitExpiry;
+  }
+  const checkedAt = Date.parse(preflight.checked_at || "");
+  return Number.isFinite(checkedAt) ? checkedAt + batchPreflightMaxAgeSeconds(preflight) * 1000 : NaN;
+}
+
 function isBatchPreflightStale(preflight = {}) {
   if (!preflight.checked_at) {
     return false;
   }
-  const checkedAt = Date.parse(preflight.checked_at);
-  if (!Number.isFinite(checkedAt)) {
-    return true;
-  }
-  return (Date.now() - checkedAt) / 1000 > batchPreflightMaxAgeSeconds(preflight);
+  const expiresAt = batchPreflightExpiryTimeMs(preflight);
+  return !Number.isFinite(expiresAt) || Date.now() > expiresAt;
 }
 
 function formatBatchPreflightMaxAge(preflight = {}) {
@@ -1517,8 +1524,37 @@ function formatBatchPreflightMaxAge(preflight = {}) {
   return seconds >= 60 ? `${Math.round(seconds / 60)} 分钟` : `${Math.round(seconds)} 秒`;
 }
 
+function formatBatchPreflightExpiry(preflight = {}) {
+  return preflight.expires_at ? `有效至 ${formatProgressTime(preflight.expires_at)}` : `${formatBatchPreflightMaxAge(preflight)}内有效`;
+}
+
 function clearBatchPreflight() {
+  if (state.batchPreflightExpiryTimer) {
+    window.clearTimeout(state.batchPreflightExpiryTimer);
+    state.batchPreflightExpiryTimer = null;
+  }
   state.batchPreflight = null;
+}
+
+function scheduleBatchPreflightExpiry(preflight = {}) {
+  if (state.batchPreflightExpiryTimer) {
+    window.clearTimeout(state.batchPreflightExpiryTimer);
+    state.batchPreflightExpiryTimer = null;
+  }
+  const expiresAt = batchPreflightExpiryTimeMs(preflight);
+  if (!Number.isFinite(expiresAt)) {
+    return;
+  }
+  const delay = Math.max(expiresAt - Date.now() + 250, 0);
+  state.batchPreflightExpiryTimer = window.setTimeout(() => {
+    state.batchPreflightExpiryTimer = null;
+    if (state.batchPreflight === preflight && staleBatchPreflight()) {
+      if (els.batchProjectStatus) {
+        els.batchProjectStatus.textContent = `预检已过期，请重新预检后再批量入队。`;
+      }
+      updateProjectBatchControls();
+    }
+  }, delay);
 }
 
 function invalidateBatchPreflight(message = "选择已变化，请重新预检。") {
@@ -1636,6 +1672,7 @@ async function previewSelectedProjectsBatch() {
     });
     const preflight = payload.batch_preflight || {};
     state.batchPreflight = { ...preflight, selection_key: batchSelectionKey() };
+    scheduleBatchPreflightExpiry(state.batchPreflight);
     const skipped = Array.isArray(preflight.skipped) ? preflight.skipped : [];
     const readyText = preflight.ready_count ? ` 可点击“批量入队”提交 ${preflight.ready_count} 个项目。` : "";
     els.batchProjectStatus.innerHTML = `${escapeHtml(preflight.summary || "预检完成。")}${escapeHtml(readyText)}${renderBatchCheckedAt(preflight, "预检")}${renderBatchModeChips(preflight)}${renderBatchSkippedItems(skipped)}`;
@@ -1671,7 +1708,7 @@ function renderBatchCheckedAt(batch = {}, label = "预检") {
   if (!batch.checked_at) {
     return "";
   }
-  const freshness = label === "预检" ? ` · ${formatBatchPreflightMaxAge(batch)}内有效` : "";
+  const freshness = label === "预检" ? ` · ${formatBatchPreflightExpiry(batch)}` : "";
   return `<span class="batch-checked-at">${escapeHtml(label)} ${escapeHtml(formatProgressTime(batch.checked_at))}${escapeHtml(freshness)}</span>`;
 }
 
