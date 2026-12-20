@@ -355,3 +355,11 @@ README 结构参考了优秀开源项目常见写法，并借鉴了以下项目�
 - [awesome-readme](https://github.com/matiassingers/awesome-readme)
 
 感谢所有愿意反馈问题、提交 PR 和改进数学建模工作流的用户。
+
+
+## License
+
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
+This project is licensed under the MIT + NO CLAUDE License (MITNC-1.0). See [LICENSE](LICENSE) for details.
+
